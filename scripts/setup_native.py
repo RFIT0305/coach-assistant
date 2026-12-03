@@ -82,6 +82,7 @@ with open(os.path.join(PKG_PATH, "KaspiNotificationListener.kt"), "w", encoding=
 plugin_kt = """package kz.nomadfit.assistant
 
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import android.text.TextUtils
@@ -96,7 +97,8 @@ class KaspiBridgePlugin : Plugin() {
 
     @PluginMethod
     fun popPending(call: PluginCall) {
-        val prefs = context.getSharedPreferences("kaspi_bridge_prefs", android.content.Context.MODE_PRIVATE)
+        val ctx = getContext()
+        val prefs = ctx.getSharedPreferences("kaspi_bridge_prefs", Context.MODE_PRIVATE)
         val raw = prefs.getString("pending_events", "[]") ?: "[]"
         prefs.edit().putString("pending_events", "[]").apply()
         val ret = JSObject()
@@ -106,8 +108,9 @@ class KaspiBridgePlugin : Plugin() {
 
     @PluginMethod
     fun isPermissionGranted(call: PluginCall) {
-        val pkgName = context.packageName
-        val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+        val ctx = getContext()
+        val pkgName = ctx.packageName
+        val flat = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners")
         var enabled = false
         if (!TextUtils.isEmpty(flat)) {
             val names = flat.split(":")
@@ -126,9 +129,10 @@ class KaspiBridgePlugin : Plugin() {
 
     @PluginMethod
     fun openNotificationSettings(call: PluginCall) {
+        val ctx = getContext()
         val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        ctx.startActivity(intent)
         call.resolve()
     }
 }

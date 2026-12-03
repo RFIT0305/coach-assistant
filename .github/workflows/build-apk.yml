@@ -34,9 +34,10 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Generate custom Android app icons
+      - name: Configure native Kaspi listener & custom icons
         run: |
           pip install pillow
+          python3 scripts/setup_native.py
           python3 scripts/make_icon.py
 
       - name: Build Debug APK

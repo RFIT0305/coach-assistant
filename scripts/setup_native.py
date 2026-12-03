@@ -37,7 +37,7 @@ public class KaspiNotificationListener extends NotificationListenerService {
         String lowerPkg = pkg.toLowerCase();
         String lowerFull = full.toLowerCase();
 
-        boolean isKaspi = lowerPkg.contains("kaspi") || lowerFull.contains("kaspi") || lowerFull.contains("\\u20B8");
+        boolean isKaspi = lowerPkg.contains("kaspi") || lowerFull.contains("kaspi") || full.contains("\\u20B8");
         if (!isKaspi) return;
 
         boolean isExpense = lowerFull.contains("покупк") || lowerFull.contains("оплат")
@@ -49,7 +49,7 @@ public class KaspiNotificationListener extends NotificationListenerService {
         if (!isExpense && !isIncome) return;
 
         String spaceClass = "[\\\\s" + (char) 160 + "]";
-        Pattern pattern = Pattern.compile("(\\\\d" + spaceClass + "{0,10}(?:[.,]\\\\d{1,2})?)\\\\s*(?:\\u20B8|тг|kzt)?", Pattern.CASE_INSENSITIVE);
+        Pattern pattern = Pattern.compile("(\\d" + spaceClass + "{0,10}(?:[.,]\\\\d{1,2})?)\\s*(?:\\u20B8|тг|kzt)?", Pattern.CASE_INSENSITIVE);
         Matcher matcher = pattern.matcher(full);
         int amount = 0;
         while (matcher.find()) {
@@ -131,7 +131,7 @@ public class KaspiBridgePlugin extends Plugin {
     }
 
     @PluginMethod
-    public void isPermissionGranted(call: PluginCall) {
+    public void isPermissionGranted(PluginCall call) {
         Context ctx = getContext();
         String pkgName = ctx.getPackageName();
         String flat = Settings.Secure.getString(ctx.getContentResolver(), "enabled_notification_listeners");
@@ -152,7 +152,7 @@ public class KaspiBridgePlugin extends Plugin {
     }
 
     @PluginMethod
-    public void openNotificationSettings(call: PluginCall) {
+    public void openNotificationSettings(PluginCall call) {
         Context ctx = getContext();
         Intent intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -165,23 +165,6 @@ public class KaspiBridgePlugin extends Plugin {
 with open(os.path.join(PKG_PATH, "KaspiBridgePlugin.java"), "w", encoding="utf-8") as f:
     f.write(plugin_java)
 
-main_act_path = os.path.join(PKG_PATH, "MainActivity.java")
-main_java = """package kz.nomadfit.assistant;
-
-import android.os.Bundle;
-import com.getcapacitor.BridgeActivity;
-
-public class MainActivity extends BridgeActivity {
-    @Override
-    public void onCreate(Bundle savedInstanceState) {
-        registerPlugin(KaspiBridgePlugin.class);
-        super.onCreate(savedInstanceState);
-    }
-}
-"""
-with open(main_act_path, "w", encoding="utf-8") as f:
-    f.write(main_java)
-
 manifest_path = "android/app/src/main/AndroidManifest.xml"
 if os.path.exists(manifest_path):
     with open(manifest_path, "r", encoding="utf-8") as f:
@@ -192,8 +175,6 @@ if os.path.exists(manifest_path):
         perms += '    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n'
     if "POST_NOTIFICATIONS" not in manifest:
         perms += '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n'
-    if "SCHEDULE_EXACT_ALARM" not in manifest:
-        perms += '    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />\n'
 
     manifest = manifest.replace("<application", perms + "<application", 1)
 

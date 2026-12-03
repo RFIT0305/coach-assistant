@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { registerPlugin } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
+import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import {
   Send,
   Mic,
@@ -21,7 +22,9 @@ import {
   Settings,
   Play,
   Pause,
-  RotateCcw
+  RotateCcw,
+  KeyRound,
+  X
 } from 'lucide-react';
 
 interface KaspiBridgeInterface {
@@ -44,7 +47,7 @@ interface Transaction {
   date: string;
   ts: number;
   uncategorized?: boolean;
-  source?: 'manual' | 'chat' | 'kaspi_notif';
+  source?: 'manual' | 'chat' | 'kaspi_notif' | 'gemini';
 }
 
 interface TaskItem {
@@ -71,7 +74,8 @@ interface ChatMsg {
   time: string;
 }
 
-const STORAGE_KEY = 'coach_assistant_v3';
+const STORAGE_KEY = 'coach_assistant_v4';
+const SETTINGS_KEY = 'coach_assistant_gemini_cfg';
 
 const INCOME_CATEGORIES = ['Персоналки', 'Онлайн-ведение', 'Замеры', 'Магазин / Питание', 'Прочее'];
 const EXPENSE_CATEGORIES = ['Питание', 'Спортпит', 'Авто', 'Зал / Инвентарь', 'Семья / Личное', 'Налоги / ИП', 'Прочее'];
@@ -83,13 +87,19 @@ export default function App() {
   const [coachSubTab, setCoachSubTab] = useState<'clients' | 'tools'>('clients');
   const [input, setInput] = useState('');
   const [listening, setListening] = useState(false);
+  const [aiThinking, setAiThinking] = useState(false);
   const [notifAccess, setNotifAccess] = useState<boolean | null>(null);
+
+  // Настройки Gemini
+  const [showAiModal, setShowAiModal] = useState(false);
+  const [apiKey, setApiKey] = useState('');
+  const [modelName, setModelName] = useState('gemini-3.5-flash-lite');
 
   const [messages, setMessages] = useState<ChatMsg[]>([
     {
       id: '1',
       sender: 'bot',
-      text: 'Привет! Можешь писать или диктовать голосом:\n• «Скинули 25к за блок»\n• «Потратил 4200 питание»\n• «Напомни через 45 мин проверить смену»\n• «1пм 130 на 10»\n• «Клиент Азамат 10 тренировок»',
+      text: 'Привет! Я твой онлайн-ассистент на базе Gemini + оффлайн-база.\nНажми на ключ сверху, чтобы вставить Gemini API Key, и пиши или диктуй голосом любые задачи, траты, доходы, клиентов или вопросы по тренировкам.',
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
   ]);
@@ -100,18 +110,17 @@ export default function App() {
   // Калькуляторы и таймер тренера
   const [rmWeight, setRmWeight] = useState('130');
   const [rmReps, setRmReps] = useState('10');
-  const [kbjuWeight, setKbjuWeight] = useState('95');
+  const [kbjuWeight, setKbjuWeight] = useState('109.5');
   const [kbjuGoal, setKbjuGoal] = useState<'cut' | 'maintain' | 'bulk'>('cut');
   const [timerSec, setTimerSec] = useState(90);
   const [timerLeft, setTimerLeft] = useState(90);
   const [timerRunning, setTimerRunning] = useState(false);
 
-  const recognitionRef = useRef<any>(null);
-
-  // Загрузка локальной базы
+  // Загрузка данных и настроек Gemini
   useEffect(() => {
     const raw =
       localStorage.getItem(STORAGE_KEY) ||
+      localStorage.getItem('coach_assistant_v3') ||
       localStorage.getItem('coach_assistant_v2') ||
       localStorage.getItem('coach_assistant_v1');
     if (raw) {
@@ -123,14 +132,28 @@ export default function App() {
         if (data.clients) setClients(data.clients);
       } catch {}
     }
+
+    const cfgRaw = localStorage.getItem(SETTINGS_KEY);
+    if (cfgRaw) {
+      try {
+        const cfg = JSON.parse(cfgRaw);
+        if (cfg.apiKey) setApiKey(cfg.apiKey);
+        if (cfg.modelName) setModelName(cfg.modelName);
+      } catch {}
+    }
   }, []);
 
-  // Сохранение локальной базы
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ messages, txs, tasks, clients }));
   }, [messages, txs, tasks, clients]);
 
-  // Запрос прав на локальные уведомления и синхронизация перехваченных пушей Kaspi
+  const saveAiSettings = () => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ apiKey: apiKey.trim(), modelName: modelName.trim() || 'gemini-3.5-flash-lite' }));
+    setShowAiModal(false);
+    reply(`Настройки Gemini сохранены (модель: ${modelName.trim() || 'gemini-3.5-flash-lite'}).`);
+  };
+
+  // Права на уведомления + синхронизация Kaspi
   useEffect(() => {
     LocalNotifications.requestPermissions().catch(() => {});
 
@@ -220,6 +243,50 @@ export default function App() {
     } catch {}
   };
 
+  const addTransactionRecord = (
+    type: TxType,
+    amount: number,
+    category: string,
+    note: string,
+    source: Transaction['source'] = 'chat'
+  ) => {
+    const now = Date.now();
+    setTxs((prev) => [
+      {
+        id: String(now + Math.random()),
+        type,
+        amount,
+        category,
+        note,
+        date: new Date(now).toLocaleDateString(),
+        ts: now,
+        source
+      },
+      ...prev
+    ]);
+  };
+
+  const addTaskRecord = (text: string, priority: 'normal' | 'high' = 'normal', remindInMinutes?: number) => {
+    let remindLabel: string | undefined;
+    if (remindInMinutes && remindInMinutes > 0) {
+      const dt = new Date(Date.now() + remindInMinutes * 60 * 1000);
+      remindLabel = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      scheduleReminder(text, dt);
+    }
+    setTasks((prev) => [
+      {
+        id: String(Date.now() + Math.random()),
+        text,
+        done: false,
+        priority,
+        remindAt: remindLabel,
+        createdAt: new Date().toLocaleDateString()
+      },
+      ...prev
+    ]);
+    return remindLabel;
+  };
+
   const parseAmount = (text: string): number | null => {
     const kMatch = text.match(/(\d+(?:[.,]\d+)?)\s*к\b/i);
     if (kMatch) return Math.round(parseFloat(kMatch[1].replace(',', '.')) * 1000);
@@ -259,17 +326,9 @@ export default function App() {
     }
   };
 
-  const handleCommand = (rawText: string) => {
-    const text = rawText.trim();
-    if (!text) return;
-
-    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    setMessages((prev) => [...prev, { id: String(Date.now()), sender: 'user', text, time: nowTime }]);
-    setInput('');
-
+  const runOfflineFallback = (text: string) => {
     const lower = text.toLowerCase();
 
-    // 1. Калькулятор 1ПМ
     const rmMatch = lower.match(/(?:1пм|максимум|жим|присед|тяга)\s*(\d+(?:[.,]\d+)?)\s*(?:на|х|x|\*|\s)\s*(\d+)/);
     if (rmMatch) {
       const w = parseFloat(rmMatch[1].replace(',', '.'));
@@ -283,54 +342,17 @@ export default function App() {
       return;
     }
 
-    // 2. Задача / напоминание со временем ("через 30 мин" или "в 18:30")
     if (/^(?:задача|напомни|купить|сделать|записать)\b/i.test(lower)) {
       const isHigh = /(?:срочн|важн|сегодня|завтра)/.test(lower);
       const cleanTask = text.replace(/^(?:задача|напомни)\s*[:\-]?\s*/i, '');
-
-      let remindLabel: string | undefined;
       const inMinMatch = lower.match(/через\s+(\d+)\s*(?:мин|м\b)/);
       const inHourMatch = lower.match(/через\s+(\d+)\s*(?:час|ч\b)/);
-      const atTimeMatch = lower.match(/\bв\s+(\d{1,2})[:.](\d{2})/);
-
-      if (inMinMatch) {
-        const mins = parseInt(inMinMatch[1], 10);
-        const dt = new Date(Date.now() + mins * 60 * 1000);
-        remindLabel = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        scheduleReminder(cleanTask, dt);
-      } else if (inHourMatch) {
-        const hrs = parseInt(inHourMatch[1], 10);
-        const dt = new Date(Date.now() + hrs * 3600 * 1000);
-        remindLabel = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        scheduleReminder(cleanTask, dt);
-      } else if (atTimeMatch) {
-        const hh = parseInt(atTimeMatch[1], 10);
-        const mm = parseInt(atTimeMatch[2], 10);
-        const dt = new Date();
-        dt.setHours(hh, mm, 0, 0);
-        if (dt.getTime() <= Date.now()) dt.setDate(dt.getDate() + 1);
-        remindLabel = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
-        scheduleReminder(cleanTask, dt);
-      }
-
-      setTasks((prev) => [
-        {
-          id: String(Date.now()),
-          text: cleanTask,
-          done: false,
-          priority: isHigh ? 'high' : 'normal',
-          remindAt: remindLabel,
-          createdAt: new Date().toLocaleDateString()
-        },
-        ...prev
-      ]);
-      reply(
-        `Задача записана: «${cleanTask}»${remindLabel ? ` • пуш в ${remindLabel}` : ''}${isHigh ? ' (важно)' : ''}.`
-      );
+      const mins = inMinMatch ? parseInt(inMinMatch[1], 10) : inHourMatch ? parseInt(inHourMatch[1], 10) * 60 : undefined;
+      const remindLabel = addTaskRecord(cleanTask, isHigh ? 'high' : 'normal', mins);
+      reply(`Задача записана: «${cleanTask}»${remindLabel ? ` • пуш в ${remindLabel}` : ''}.`);
       return;
     }
 
-    // 3. Финансы
     const amount = parseAmount(lower);
     const isIncome = /(?:пришло|доход|оплатил|перевел|перевёл|скинули|заработал|приход|\+)/.test(lower);
     const isExpense = /(?:потратил|расход|купил|взял|оплата|списание|минус|\-)/.test(lower);
@@ -338,25 +360,11 @@ export default function App() {
     if (amount && (isIncome || isExpense)) {
       const type: TxType = isIncome ? 'income' : 'expense';
       const category = detectCategory(lower, type);
-      const now = Date.now();
-      setTxs((prev) => [
-        {
-          id: String(now),
-          type,
-          amount,
-          category,
-          note: text,
-          date: new Date(now).toLocaleDateString(),
-          ts: now,
-          source: 'chat'
-        },
-        ...prev
-      ]);
+      addTransactionRecord(type, amount, category, text, 'chat');
       reply(`${type === 'income' ? 'Доход' : 'Расход'} ${amount.toLocaleString()} ₸ → «${category}».`);
       return;
     }
 
-    // 4. Клиент
     if (lower.startsWith('клиент ')) {
       const rest = text.slice(7).trim();
       const parts = rest.split(/\s+/);
@@ -369,39 +377,170 @@ export default function App() {
     }
 
     reply(
-      'Попробуй команду: «Скинули 20к за блок», «Потратил 3500 еда», «Напомни через 30 мин звонок», «Клиент Азамат 10 тренировок» или «1пм 130 на 10».'
+      apiKey.trim()
+        ? 'Не удалось получить ответ от Gemini (проверь интернет или API-ключ в настройках). Локально распознал только базовые команды.'
+        : 'Добавь Gemini API Key (кнопка ключа вверху), чтобы я отвечал как полноценный онлайн-ассистент. Сейчас работаю в оффлайн-режиме.'
     );
   };
 
-  // Голосовой ввод через Web Speech API
-  const toggleVoice = () => {
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      reply('Голосовой ввод не поддерживается в этом WebView — используй микрофон на клавиатуре Gboard/Samsung.');
+  const askGeminiAssistant = async (userText: string) => {
+    const cleanKey = apiKey.trim();
+    if (!cleanKey) {
+      runOfflineFallback(userText);
       return;
     }
 
-    if (listening && recognitionRef.current) {
-      recognitionRef.current.stop();
+    setAiThinking(true);
+    try {
+      const totalInc = txs.filter((t) => !t.uncategorized && t.type === 'income').reduce((s, t) => s + t.amount, 0);
+      const totalExp = txs.filter((t) => !t.uncategorized && t.type === 'expense').reduce((s, t) => s + t.amount, 0);
+      const activeTasksCount = tasks.filter((t) => !t.done).length;
+      const clientNames = clients.map((c) => `${c.name}(${c.sessionsLeft}тр)`).slice(0, 12).join(', ');
+
+      const systemPrompt = [
+        'Ты — персональный ассистент тренера, предпринимателя и атлета в приложении CoachAssistant.',
+        'Отвечай кратко, по делу, на русском языке, в стиле опытного помощника.',
+        `Текущая локальная сводка: доход=${totalInc} KZT, расход=${totalExp} KZT, баланс=${totalInc - totalExp} KZT, активных задач=${activeTasksCount}, клиенты=[${clientNames}].`,
+        'Если пользователь сообщает о доходе или расходе — верни JSON с полем "transaction": {"type":"income"|"expense","amount":number,"category":string,"note":string}.',
+        'Категории доходов: Персоналки, Онлайн-ведение, Замеры, Магазин / Питание, Прочее.',
+        'Категории расходов: Питание, Спортпит, Авто, Зал / Инвентарь, Семья / Личное, Налоги / ИП, Прочее.',
+        'Если пользователь ставит задачу или напоминание — верни JSON с полем "task": {"text":string,"priority":"normal"|"high","remindInMinutes":number|null}.',
+        'Если пользователь добавляет клиента или упоминает списание тренировки — верни JSON с полем "client": {"name":string,"goal":string,"sessionsDelta":number}.',
+        'Всегда возвращай ВАЛИДНЫЙ JSON-объект вида {"reply":"текст ответа","transaction":null,"task":null,"client":null} без markdown-оформления.'
+      ].join('\n');
+
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        modelName.trim() || 'gemini-3.5-flash-lite'
+      )}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: 'user', parts: [{ text: userText }] }]
+        })
+      });
+
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+
+      const data = await res.json();
+      const rawReply: string =
+        data?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || '').join('') || '';
+
+      const jsonMatch = rawReply.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]);
+
+        if (parsed.transaction && Number(parsed.transaction.amount) > 0) {
+          const txType: TxType = parsed.transaction.type === 'income' ? 'income' : 'expense';
+          const amt = Math.round(Number(parsed.transaction.amount));
+          const cat = String(parsed.transaction.category || (txType === 'income' ? 'Прочее' : 'Прочее'));
+          const nt = String(parsed.transaction.note || userText);
+          addTransactionRecord(txType, amt, cat, nt, 'gemini');
+        }
+
+        if (parsed.task && String(parsed.task.text || '').trim()) {
+          const mins = parsed.task.remindInMinutes ? Number(parsed.task.remindInMinutes) : undefined;
+          const prio = parsed.task.priority === 'high' ? 'high' : 'normal';
+          addTaskRecord(String(parsed.task.text).trim(), prio, mins);
+        }
+
+        if (parsed.client && String(parsed.client.name || '').trim()) {
+          const cName = String(parsed.client.name).trim();
+          const delta = Number(parsed.client.sessionsDelta);
+          setClients((prev) => {
+            const idx = prev.findIndex((x) => x.name.toLowerCase() === cName.toLowerCase());
+            if (idx >= 0) {
+              const updated = [...prev];
+              const nextSessions = !Number.isNaN(delta) && delta !== 0 ? Math.max(0, updated[idx].sessionsLeft + delta) : updated[idx].sessionsLeft;
+              updated[idx] = {
+                ...updated[idx],
+                sessionsLeft: nextSessions,
+                goal: parsed.client.goal ? String(parsed.client.goal) : updated[idx].goal
+              };
+              return updated;
+            }
+            return [
+              {
+                id: String(Date.now()),
+                name: cName,
+                goal: String(parsed.client.goal || 'Персональные тренировки'),
+                sessionsLeft: !Number.isNaN(delta) && delta > 0 ? delta : 10,
+                note: ''
+              },
+              ...prev
+            ];
+          });
+        }
+
+        reply(String(parsed.reply || 'Готово, записал.'));
+      } else {
+        reply(rawReply.trim() || 'Ответ получен.');
+      }
+    } catch (err: any) {
+      runOfflineFallback(userText);
+    } finally {
+      setAiThinking(false);
+    }
+  };
+
+  const handleCommand = (rawText: string) => {
+    const text = rawText.trim();
+    if (!text || aiThinking) return;
+
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    setMessages((prev) => [...prev, { id: String(Date.now()), sender: 'user', text, time: nowTime }]);
+    setInput('');
+
+    askGeminiAssistant(text);
+  };
+
+  // Нативный голосовой ввод через @capacitor-community/speech-recognition
+  const toggleVoice = async () => {
+    try {
+      if (listening) {
+        await SpeechRecognition.stop().catch(() => {});
+        setListening(false);
+        return;
+      }
+
+      const avail = await SpeechRecognition.available().catch(() => ({ available: false }));
+      if (!avail.available) {
+        reply('Системное распознавание речи недоступно на устройстве — используй микрофон на клавиатуре.');
+        return;
+      }
+
+      const perms = await SpeechRecognition.checkPermissions().catch(() => ({ speechRecognition: 'prompt' as any }));
+      if (perms.speechRecognition !== 'granted') {
+        const req = await SpeechRecognition.requestPermissions();
+        if (req.speechRecognition !== 'granted') {
+          reply('Нет разрешения на микрофон/распознавание речи. Разреши его в настройках приложения.');
+          return;
+        }
+      }
+
+      setListening(true);
+      const res = await SpeechRecognition.start({
+        language: 'ru-RU',
+        maxResults: 2,
+        prompt: 'Скажи задачу, расход, доход или вопрос',
+        popup: true,
+        partialResults: false
+      });
+
       setListening(false);
-      return;
+      const spoken = res?.matches?.[0];
+      if (spoken) {
+        setInput(spoken);
+        handleCommand(spoken);
+      }
+    } catch {
+      setListening(false);
+      reply('Не удалось распознать речь. Попробуй ещё раз или продиктуй через микрофон клавиатуры.');
     }
-
-    const rec = new SpeechRecognition();
-    rec.lang = 'ru-RU';
-    rec.interimResults = false;
-    rec.maxAlternatives = 1;
-
-    rec.onstart = () => setListening(true);
-    rec.onend = () => setListening(false);
-    rec.onerror = () => setListening(false);
-    rec.onresult = (event: any) => {
-      const spoken = event.results?.[0]?.[0]?.transcript;
-      if (spoken) handleCommand(spoken);
-    };
-
-    recognitionRef.current = rec;
-    rec.start();
   };
 
   const assignCategory = (txId: string, category: string) => {
@@ -469,7 +608,6 @@ export default function App() {
     reader.readAsText(file);
   };
 
-  // Расчёт 1ПМ и КБЖУ для блока инструментов
   const calc1RM = useMemo(() => {
     const w = parseFloat(rmWeight) || 0;
     const r = parseInt(rmReps, 10) || 1;
@@ -477,7 +615,7 @@ export default function App() {
   }, [rmWeight, rmReps]);
 
   const calcKBJU = useMemo(() => {
-    const w = parseFloat(kbjuWeight) || 80;
+    const w = parseFloat(kbjuWeight) || 90;
     const baseKcal = w * 31;
     const kcal = Math.round(kbjuGoal === 'cut' ? baseKcal * 0.8 : kbjuGoal === 'bulk' ? baseKcal * 1.15 : baseKcal);
     const protein = Math.round(w * 2.2);
@@ -494,9 +632,18 @@ export default function App() {
       <header className="px-4 py-3 border-b border-zinc-800 flex items-center justify-between bg-zinc-900">
         <div>
           <h1 className="font-bold text-amber-400 text-lg tracking-wide">COACH ASSISTANT</h1>
-          <p className="text-xs text-zinc-400">Оффлайн • Kaspi • Тренер</p>
+          <p className="text-xs text-zinc-400">
+            {apiKey.trim() ? `Gemini AI • ${modelName}` : 'Оффлайн-режим • Kaspi • Тренер'}
+          </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={() => setShowAiModal(true)}
+            className={`p-2 rounded-lg ${apiKey.trim() ? 'bg-amber-400/20 text-amber-400' : 'bg-zinc-800 text-zinc-300'}`}
+            title="Настройки Gemini API"
+          >
+            <KeyRound size={18} />
+          </button>
           <label className="p-2 rounded-lg bg-zinc-800 text-zinc-300 cursor-pointer" title="Импорт JSON">
             <Upload size={18} />
             <input type="file" accept="application/json" onChange={importBackup} className="hidden" />
@@ -506,6 +653,46 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {/* Модалка настройки Gemini API */}
+      {showAiModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-zinc-900 border border-zinc-700 rounded-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="font-bold text-amber-400 text-base">Подключение Gemini AI</h2>
+              <button onClick={() => setShowAiModal(false)} className="text-zinc-400">
+                <X size={18} />
+              </button>
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs text-zinc-400">Gemini API Key</label>
+              <input
+                type="password"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder="AIzaSy..."
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs text-zinc-400">Модель</label>
+              <input
+                type="text"
+                value={modelName}
+                onChange={(e) => setModelName(e.target.value)}
+                placeholder="gemini-3.5-flash-lite"
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2 text-sm"
+              />
+            </div>
+            <button
+              onClick={saveAiSettings}
+              className="w-full py-2.5 rounded-xl bg-amber-400 text-zinc-950 font-bold text-sm"
+            >
+              Сохранить ключ
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Контент */}
       <main className="flex-1 overflow-y-auto p-4 space-y-4">
@@ -525,12 +712,12 @@ export default function App() {
                 <span className="text-[10px] text-zinc-500 mt-1 px-1">{m.time}</span>
               </div>
             ))}
+            {aiThinking && <div className="text-xs text-amber-400 px-2">Gemini обрабатывает запрос...</div>}
           </div>
         )}
 
         {tab === 'finance' && (
           <div className="space-y-4">
-            {/* Статус перехвата уведомлений Kaspi */}
             <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-3 flex items-center justify-between">
               <div>
                 <div className="text-xs font-semibold text-zinc-200">Авточтение пушей Kaspi из шторки</div>
@@ -549,7 +736,6 @@ export default function App() {
               </button>
             </div>
 
-            {/* Фильтр периода */}
             <div className="flex gap-1.5 overflow-x-auto pb-1">
               {(
                 [
@@ -572,7 +758,6 @@ export default function App() {
               ))}
             </div>
 
-            {/* Сводка */}
             <div className="grid grid-cols-3 gap-2">
               <div className="bg-zinc-900 p-3 rounded-xl border border-zinc-800">
                 <div className="text-xs text-zinc-400">Доход</div>
@@ -588,7 +773,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Очередь Без категории */}
             <div className="bg-zinc-900/90 border border-amber-500/30 rounded-xl p-3 space-y-2.5">
               <div className="flex items-center gap-1.5 text-amber-400 font-semibold text-xs uppercase tracking-wider">
                 <BellRing size={14} />
@@ -636,7 +820,6 @@ export default function App() {
               })}
             </div>
 
-            {/* Разбивка по категориям */}
             {categoryBreakdown.length > 0 && (
               <div className="bg-zinc-900 p-3 rounded-xl border border-zinc-800 space-y-2">
                 <div className="text-xs uppercase tracking-wider text-zinc-400">По категориям за период</div>
@@ -655,7 +838,6 @@ export default function App() {
               </div>
             )}
 
-            {/* Лента операций */}
             <div className="space-y-2">
               <h2 className="text-xs uppercase tracking-wider text-zinc-400">Операции ({categorizedFiltered.length})</h2>
               {categorizedFiltered.map((t) => (
@@ -683,7 +865,6 @@ export default function App() {
 
         {tab === 'coach' && (
           <div className="space-y-4">
-            {/* Переключатель Клиенты / Инструменты */}
             <div className="grid grid-cols-2 gap-2 bg-zinc-900 p-1 rounded-xl border border-zinc-800">
               <button
                 onClick={() => setCoachSubTab('clients')}
@@ -772,7 +953,6 @@ export default function App() {
 
             {coachSubTab === 'tools' && (
               <div className="space-y-4">
-                {/* Таймер отдыха */}
                 <div className="bg-zinc-900 p-3.5 rounded-xl border border-zinc-800 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs uppercase tracking-wider text-amber-400 font-semibold flex items-center gap-1.5">
@@ -819,7 +999,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Калькулятор 1ПМ */}
                 <div className="bg-zinc-900 p-3.5 rounded-xl border border-zinc-800 space-y-2.5">
                   <div className="text-xs uppercase tracking-wider text-amber-400 font-semibold flex items-center gap-1.5">
                     <Calculator size={14} /> Калькулятор 1ПМ (Эпли)
@@ -854,7 +1033,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Калькулятор КБЖУ */}
                 <div className="bg-zinc-900 p-3.5 rounded-xl border border-zinc-800 space-y-2.5">
                   <div className="text-xs uppercase tracking-wider text-amber-400 font-semibold">Быстрый расчёт КБЖУ</div>
                   <div className="flex gap-2">
@@ -1000,7 +1178,11 @@ export default function App() {
             placeholder={listening ? 'Слушаю...' : 'Напиши или надиктуй...'}
             className="flex-1 bg-zinc-950 border border-zinc-700 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-amber-400"
           />
-          <button type="submit" className="bg-amber-400 text-zinc-950 px-4 rounded-xl font-bold flex items-center justify-center">
+          <button
+            type="submit"
+            disabled={aiThinking}
+            className="bg-amber-400 text-zinc-950 px-4 rounded-xl font-bold flex items-center justify-center disabled:opacity-50"
+          >
             <Send size={18} />
           </button>
         </form>

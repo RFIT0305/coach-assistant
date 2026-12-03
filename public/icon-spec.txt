@@ -1,0 +1,4 @@
+bg=#09090b
+border=#f59e0b
+letter=A
+accent=#f97316

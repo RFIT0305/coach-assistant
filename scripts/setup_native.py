@@ -1,10 +1,8 @@
 import os
-import re
 
 PKG_PATH = "android/app/src/main/java/kz/nomadfit/assistant"
 os.makedirs(PKG_PATH, exist_ok=True)
 
-# 1. Нативный сервис чтения уведомлений из шторки (NotificationListenerService)
 listener_kt = """package kz.nomadfit.assistant
 
 import android.app.Notification
@@ -30,7 +28,6 @@ class KaspiNotificationListener : NotificationListenerService() {
         val lowerPkg = pkg.lowercase()
         val lowerFull = full.lowercase()
 
-        // Фильтруем Kaspi или уведомления с тенге / суммами оплаты и перевода
         val isKaspi = lowerPkg.contains("kaspi") || lowerFull.contains("kaspi") || lowerFull.contains("₸")
         if (!isKaspi) return
 
@@ -42,10 +39,10 @@ class KaspiNotificationListener : NotificationListenerService() {
 
         if (!isExpense && !isIncome) return
 
-        val matcher = Pattern.compile("(\\\\d[\\\\d\\\\s\\\\u00A0]{0,10}(?:[.,]\\\\d{1,2})?)\\\\s*(?:₸|тг|kzt)?", Pattern.CASE_INSENSITIVE).matcher(full)
+        val matcher = Pattern.compile("(\\d[\\d\\s\\u00A0]{0,10}(?:[.,]\\d{1,2})?)\\s*(?:₸|тг|kzt)?", Pattern.CASE_INSENSITIVE).matcher(full)
         var amount = 0
         while (matcher.find()) {
-            val rawNum = matcher.group(1)?.replace("[\\\\s\\\\u00A0]".toRegex(), "")?.replace(",", ".") ?: ""
+            val rawNum = matcher.group(1)?.replace("[\\s\\u00A0]".toRegex(), "")?.replace(",", ".") ?: ""
             val parsed = rawNum.toDoubleOrNull()?.toInt() ?: 0
             if (parsed >= 50) {
                 amount = parsed
@@ -58,7 +55,6 @@ class KaspiNotificationListener : NotificationListenerService() {
         val existingRaw = prefs.getString("pending_events", "[]") ?: "[]"
         val arr = try { JSONArray(existingRaw) } catch (e: Exception) { JSONArray() }
 
-        // Антидубль по времени и сумме в пределах 15 секунд
         val now = System.currentTimeMillis()
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
@@ -83,11 +79,9 @@ class KaspiNotificationListener : NotificationListenerService() {
 with open(os.path.join(PKG_PATH, "KaspiNotificationListener.kt"), "w", encoding="utf-8") as f:
     f.write(listener_kt)
 
-# 2. Capacitor Plugin для передачи накопленных пушей в React и открытия настроек
 plugin_kt = """package kz.nomadfit.assistant
 
 import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import android.text.TextUtils
@@ -102,7 +96,7 @@ class KaspiBridgePlugin : Plugin() {
 
     @PluginMethod
     fun popPending(call: PluginCall) {
-        val prefs = context.getSharedPreferences("kaspi_bridge_prefs", Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences("kaspi_bridge_prefs", android.content.Context.MODE_PRIVATE)
         val raw = prefs.getString("pending_events", "[]") ?: "[]"
         prefs.edit().putString("pending_events", "[]").apply()
         val ret = JSObject()
@@ -143,10 +137,8 @@ class KaspiBridgePlugin : Plugin() {
 with open(os.path.join(PKG_PATH, "KaspiBridgePlugin.kt"), "w", encoding="utf-8") as f:
     f.write(plugin_kt)
 
-# 3. Регистрация плагина в MainActivity
 main_act_path = os.path.join(PKG_PATH, "MainActivity.java")
-if os.path.exists(main_act_path):
-    main_java = """package kz.nomadfit.assistant;
+main_java = """package kz.nomadfit.assistant;
 
 import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;
@@ -159,10 +151,9 @@ public class MainActivity extends BridgeActivity {
     }
 }
 """
-    with open(main_act_path, "w", encoding="utf-8") as f:
-        f.write(main_java)
+with open(main_act_path, "w", encoding="utf-8") as f:
+    f.write(main_java)
 
-# 4. Обновление AndroidManifest.xml (разрешение на уведомления и службу NotificationListenerService)
 manifest_path = "android/app/src/main/AndroidManifest.xml"
 if os.path.exists(manifest_path):
     with open(manifest_path, "r", encoding="utf-8") as f:

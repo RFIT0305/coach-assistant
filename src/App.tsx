@@ -74,11 +74,11 @@ interface ChatMsg {
   time: string;
 }
 
-const STORAGE_KEY = 'coach_assistant_v4';
+const STORAGE_KEY = 'coach_assistant_v5';
 const SETTINGS_KEY = 'coach_assistant_gemini_cfg';
 
-const INCOME_CATEGORIES = ['Персоналки', 'Онлайн-ведение', 'Замеры', 'Магазин / Питание', 'Прочее'];
-const EXPENSE_CATEGORIES = ['Питание', 'Спортпит', 'Авто', 'Зал / Инвентарь', 'Семья / Личное', 'Налоги / ИП', 'Прочее'];
+const DEFAULT_INCOME_CATEGORIES = ['Персоналки', 'Онлайн-ведение', 'Замеры', 'Магазин / Питание', 'Прочее'];
+const DEFAULT_EXPENSE_CATEGORIES = ['Питание', 'Спортпит', 'Авто', 'Зал / Инвентарь', 'Семья / Личное', 'Налоги / ИП', 'Прочее'];
 
 export default function App() {
   const [tab, setTab] = useState<'chat' | 'finance' | 'coach' | 'tasks'>('chat');
@@ -90,6 +90,9 @@ export default function App() {
   const [aiThinking, setAiThinking] = useState(false);
   const [notifAccess, setNotifAccess] = useState<boolean | null>(null);
 
+  const [incomeCategories, setIncomeCategories] = useState<string[]>(DEFAULT_INCOME_CATEGORIES);
+  const [expenseCategories, setExpenseCategories] = useState<string[]>(DEFAULT_EXPENSE_CATEGORIES);
+
   // Настройки Gemini
   const [showAiModal, setShowAiModal] = useState(false);
   const [apiKey, setApiKey] = useState('');
@@ -99,7 +102,7 @@ export default function App() {
     {
       id: '1',
       sender: 'bot',
-      text: 'Привет! Я твой онлайн-ассистент на базе Gemini + оффлайн-база.\nНажми на ключ сверху, чтобы вставить Gemini API Key, и пиши или диктуй голосом любые задачи, траты, доходы, клиентов или вопросы по тренировкам.',
+      text: 'Привет! Я твой онлайн-ассистент на базе Gemini + оффлайн-база.\nПиши или надиктовывай задачи, доходы, расходы, новые категории или клиентов — я сам запишу их в нужные разделы.',
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
   ]);
@@ -116,10 +119,10 @@ export default function App() {
   const [timerLeft, setTimerLeft] = useState(90);
   const [timerRunning, setTimerRunning] = useState(false);
 
-  // Загрузка данных и настроек Gemini
   useEffect(() => {
     const raw =
       localStorage.getItem(STORAGE_KEY) ||
+      localStorage.getItem('coach_assistant_v4') ||
       localStorage.getItem('coach_assistant_v3') ||
       localStorage.getItem('coach_assistant_v2') ||
       localStorage.getItem('coach_assistant_v1');
@@ -130,6 +133,8 @@ export default function App() {
         if (data.txs) setTxs(data.txs.map((t: any) => ({ ...t, ts: t.ts || Date.now() })));
         if (data.tasks) setTasks(data.tasks);
         if (data.clients) setClients(data.clients);
+        if (Array.isArray(data.incomeCategories) && data.incomeCategories.length > 0) setIncomeCategories(data.incomeCategories);
+        if (Array.isArray(data.expenseCategories) && data.expenseCategories.length > 0) setExpenseCategories(data.expenseCategories);
       } catch {}
     }
 
@@ -144,16 +149,21 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ messages, txs, tasks, clients }));
-  }, [messages, txs, tasks, clients]);
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ messages, txs, tasks, clients, incomeCategories, expenseCategories })
+    );
+  }, [messages, txs, tasks, clients, incomeCategories, expenseCategories]);
 
   const saveAiSettings = () => {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ apiKey: apiKey.trim(), modelName: modelName.trim() || 'gemini-3.5-flash-lite' }));
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({ apiKey: apiKey.trim(), modelName: modelName.trim() || 'gemini-3.5-flash-lite' })
+    );
     setShowAiModal(false);
     reply(`Настройки Gemini сохранены (модель: ${modelName.trim() || 'gemini-3.5-flash-lite'}).`);
   };
 
-  // Права на уведомления + синхронизация Kaspi
   useEffect(() => {
     LocalNotifications.requestPermissions().catch(() => {});
 
@@ -191,7 +201,6 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
-  // Таймер отдыха
   useEffect(() => {
     if (!timerRunning) return;
     const id = setInterval(() => {
@@ -203,7 +212,7 @@ export default function App() {
               {
                 id: Math.floor(Math.random() * 100000),
                 title: 'Время отдыха вышло!',
-                body: 'Пора на следующий подход 💪',
+                body: 'Пора на следующий подход',
                 schedule: { at: new Date(Date.now() + 200) }
               }
             ]
@@ -243,6 +252,16 @@ export default function App() {
     } catch {}
   };
 
+  const addCategoryIfMissing = (type: TxType, catName: string) => {
+    const clean = catName.trim();
+    if (!clean || clean === 'Без категории') return;
+    if (type === 'income') {
+      setIncomeCategories((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    } else {
+      setExpenseCategories((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    }
+  };
+
   const addTransactionRecord = (
     type: TxType,
     amount: number,
@@ -250,13 +269,15 @@ export default function App() {
     note: string,
     source: Transaction['source'] = 'chat'
   ) => {
+    const cleanCat = category.trim() || 'Прочее';
+    addCategoryIfMissing(type, cleanCat);
     const now = Date.now();
     setTxs((prev) => [
       {
         id: String(now + Math.random()),
         type,
         amount,
-        category,
+        category: cleanCat,
         note,
         date: new Date(now).toLocaleDateString(),
         ts: now,
@@ -266,12 +287,30 @@ export default function App() {
     ]);
   };
 
-  const addTaskRecord = (text: string, priority: 'normal' | 'high' = 'normal', remindInMinutes?: number) => {
-    let remindLabel: string | undefined;
+  const addTaskRecord = (
+    text: string,
+    priority: 'normal' | 'high' = 'normal',
+    remindInMinutes?: number,
+    exactTimeLabel?: string
+  ) => {
+    let remindLabel: string | undefined = exactTimeLabel;
     if (remindInMinutes && remindInMinutes > 0) {
       const dt = new Date(Date.now() + remindInMinutes * 60 * 1000);
       remindLabel = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       scheduleReminder(text, dt);
+    } else if (exactTimeLabel) {
+      const parts = exactTimeLabel.split(':');
+      if (parts.length === 2) {
+        const hh = parseInt(parts[0], 10);
+        const mm = parseInt(parts[1], 10);
+        if (!Number.isNaN(hh) && !Number.isNaN(mm)) {
+          const dt = new Date();
+          dt.setHours(hh, mm, 0, 0);
+          if (dt.getTime() <= Date.now()) dt.setDate(dt.getDate() + 1);
+          remindLabel = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+          scheduleReminder(text, dt);
+        }
+      }
     }
     setTasks((prev) => [
       {
@@ -299,24 +338,21 @@ export default function App() {
   };
 
   const detectCategory = (lower: string, type: TxType): string => {
+    const list = type === 'income' ? incomeCategories : expenseCategories;
+    for (const cat of list) {
+      if (cat !== 'Прочее' && lower.includes(cat.toLowerCase())) return cat;
+    }
     if (type === 'income') {
       if (lower.includes('онлайн')) return 'Онлайн-ведение';
       if (lower.includes('замер') || lower.includes('sonka') || lower.includes('весы')) return 'Замеры';
-      if (lower.includes('магаз') || lower.includes('еда') || lower.includes('комбо') || lower.includes('донер'))
+      if (lower.includes('магаз') || lower.includes('склад') || lower.includes('еда') || lower.includes('комбо'))
         return 'Магазин / Питание';
       if (lower.includes('трен') || lower.includes('блок') || lower.includes('перс')) return 'Персоналки';
       return 'Прочее';
     } else {
-      if (
-        lower.includes('питани') ||
-        lower.includes('еда') ||
-        lower.includes('продукт') ||
-        lower.includes('мяс') ||
-        lower.includes('куриц')
-      )
+      if (lower.includes('питани') || lower.includes('еда') || lower.includes('продукт') || lower.includes('мяс'))
         return 'Питание';
-      if (lower.includes('спортпит') || lower.includes('протеин') || lower.includes('креатин') || lower.includes('амино'))
-        return 'Спортпит';
+      if (lower.includes('спортпит') || lower.includes('протеин') || lower.includes('креатин')) return 'Спортпит';
       if (lower.includes('авто') || lower.includes('бенз') || lower.includes('мойк') || lower.includes('запчаст'))
         return 'Авто';
       if (lower.includes('зал') || lower.includes('инвентар') || lower.includes('форма')) return 'Зал / Инвентарь';
@@ -342,14 +378,17 @@ export default function App() {
       return;
     }
 
-    if (/^(?:задача|напомни|купить|сделать|записать)\b/i.test(lower)) {
+    if (/^(?:задача|напомни|купить|сделать|записать|добавь)\b/i.test(lower)) {
       const isHigh = /(?:срочн|важн|сегодня|завтра)/.test(lower);
-      const cleanTask = text.replace(/^(?:задача|напомни)\s*[:\-]?\s*/i, '');
+      const cleanTask = text.replace(/^(?:задача|напомни|добавь в задачи)\s*[:\-]?\s*/i, '');
       const inMinMatch = lower.match(/через\s+(\d+)\s*(?:мин|м\b)/);
       const inHourMatch = lower.match(/через\s+(\d+)\s*(?:час|ч\b)/);
+      const atTimeMatch = lower.match(/\b(?:в\s*)?(\d{1,2})[:.](\d{2})\b/);
       const mins = inMinMatch ? parseInt(inMinMatch[1], 10) : inHourMatch ? parseInt(inHourMatch[1], 10) * 60 : undefined;
-      const remindLabel = addTaskRecord(cleanTask, isHigh ? 'high' : 'normal', mins);
-      reply(`Задача записана: «${cleanTask}»${remindLabel ? ` • пуш в ${remindLabel}` : ''}.`);
+      const exactTime =
+        !mins && atTimeMatch ? `${String(parseInt(atTimeMatch[1], 10)).padStart(2, '0')}:${atTimeMatch[2]}` : undefined;
+      const remindLabel = addTaskRecord(cleanTask, isHigh ? 'high' : 'normal', mins, exactTime);
+      reply(`Добавил в задачи: «${cleanTask}»${remindLabel ? ` • время ${remindLabel}` : ''}.`);
       return;
     }
 
@@ -361,7 +400,7 @@ export default function App() {
       const type: TxType = isIncome ? 'income' : 'expense';
       const category = detectCategory(lower, type);
       addTransactionRecord(type, amount, category, text, 'chat');
-      reply(`${type === 'income' ? 'Доход' : 'Расход'} ${amount.toLocaleString()} ₸ → «${category}».`);
+      reply(`Записал ${type === 'income' ? 'доход' : 'расход'} ${amount.toLocaleString()} ₸ в графу «${category}».`);
       return;
     }
 
@@ -376,14 +415,10 @@ export default function App() {
       return;
     }
 
-    reply(
-      apiKey.trim()
-        ? 'Не удалось получить ответ от Gemini (проверь интернет или API-ключ в настройках). Локально распознал только базовые команды.'
-        : 'Добавь Gemini API Key (кнопка ключа вверху), чтобы я отвечал как полноценный онлайн-ассистент. Сейчас работаю в оффлайн-режиме.'
-    );
+    reply('Напиши задачу, доход/расход, нового клиента или вопрос по тренировкам — я разберу и запишу.');
   };
 
-  const askGeminiAssistant = async (userText: string) => {
+  const askGeminiAssistant = async (userText: string, recentMessages: ChatMsg[]) => {
     const cleanKey = apiKey.trim();
     if (!cleanKey) {
       runOfflineFallback(userText);
@@ -396,17 +431,20 @@ export default function App() {
       const totalExp = txs.filter((t) => !t.uncategorized && t.type === 'expense').reduce((s, t) => s + t.amount, 0);
       const activeTasksCount = tasks.filter((t) => !t.done).length;
       const clientNames = clients.map((c) => `${c.name}(${c.sessionsLeft}тр)`).slice(0, 12).join(', ');
+      const historySnippet = recentMessages
+        .slice(-6)
+        .map((m) => `${m.sender === 'user' ? 'Пользователь' : 'Ассистент'}: ${m.text}`)
+        .join('\n');
 
       const systemPrompt = [
-        'Ты — персональный ассистент тренера, предпринимателя и атлета в приложении CoachAssistant.',
-        'Отвечай кратко, по делу, на русском языке, в стиле опытного помощника.',
-        `Текущая локальная сводка: доход=${totalInc} KZT, расход=${totalExp} KZT, баланс=${totalInc - totalExp} KZT, активных задач=${activeTasksCount}, клиенты=[${clientNames}].`,
-        'Если пользователь сообщает о доходе или расходе — верни JSON с полем "transaction": {"type":"income"|"expense","amount":number,"category":string,"note":string}.',
-        'Категории доходов: Персоналки, Онлайн-ведение, Замеры, Магазин / Питание, Прочее.',
-        'Категории расходов: Питание, Спортпит, Авто, Зал / Инвентарь, Семья / Личное, Налоги / ИП, Прочее.',
-        'Если пользователь ставит задачу или напоминание — верни JSON с полем "task": {"text":string,"priority":"normal"|"high","remindInMinutes":number|null}.',
-        'Если пользователь добавляет клиента или упоминает списание тренировки — верни JSON с полем "client": {"name":string,"goal":string,"sessionsDelta":number}.',
-        'Всегда возвращай ВАЛИДНЫЙ JSON-объект вида {"reply":"текст ответа","transaction":null,"task":null,"client":null} без markdown-оформления.'
+        'Ты — встроенный оператор и ассистент в приложении CoachAssistant для тренера и предпринимателя.',
+        'Твоя задача: не просто болтать, а реально записывать данные в приложение через JSON-поля, когда пользователь ставит задачу, фиксирует доход/расход, просит создать категорию или добавляет клиента.',
+        'Если в предыдущих сообщениях уже начата постановка задачи или уточнение темы (например, время 12:00 и уточнение "Учет склада магазина") — СОЗДАЙ задачу через поле "task" сразу, без лишних переспросов.',
+        `Текущие графы доходов: [${incomeCategories.join(', ')}].`,
+        `Текущие графы расходов: [${expenseCategories.join(', ')}].`,
+        `Локальная сводка: доход=${totalInc} KZT, расход=${totalExp} KZT, баланс=${totalInc - totalExp} KZT, активных задач=${activeTasksCount}, клиенты=[${clientNames}].`,
+        'Формат JSON:',
+        '{"reply":"короткий ответ пользователю","newCategory":{"type":"income"|"expense","name":string}|null,"transaction":{"type":"income"|"expense","amount":number,"category":string,"note":string}|null,"task":{"text":string,"priority":"normal"|"high","remindInMinutes":number|null,"exactTime":string|null}|null,"client":{"name":string,"goal":string,"sessionsDelta":number}|null}'
       ].join('\n');
 
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -418,7 +456,13 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: 'user', parts: [{ text: userText }] }]
+          generationConfig: { responseMimeType: 'application/json' },
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: `Контекст диалога:\n${historySnippet}\n\nНовое сообщение: ${userText}` }]
+            }
+          ]
         })
       });
 
@@ -427,25 +471,30 @@ export default function App() {
       }
 
       const data = await res.json();
-      const rawReply: string =
-        data?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || '').join('') || '';
+      const rawReply: string = data?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || '').join('') || '';
 
       const jsonMatch = rawReply.match(/\{[\s\S]*\}/);
       if (jsonMatch) {
         const parsed = JSON.parse(jsonMatch[0]);
 
+        if (parsed.newCategory && String(parsed.newCategory.name || '').trim()) {
+          const catType: TxType = parsed.newCategory.type === 'income' ? 'income' : 'expense';
+          addCategoryIfMissing(catType, String(parsed.newCategory.name));
+        }
+
         if (parsed.transaction && Number(parsed.transaction.amount) > 0) {
           const txType: TxType = parsed.transaction.type === 'income' ? 'income' : 'expense';
           const amt = Math.round(Number(parsed.transaction.amount));
-          const cat = String(parsed.transaction.category || (txType === 'income' ? 'Прочее' : 'Прочее'));
+          const cat = String(parsed.transaction.category || 'Прочее');
           const nt = String(parsed.transaction.note || userText);
           addTransactionRecord(txType, amt, cat, nt, 'gemini');
         }
 
         if (parsed.task && String(parsed.task.text || '').trim()) {
           const mins = parsed.task.remindInMinutes ? Number(parsed.task.remindInMinutes) : undefined;
+          const exactTime = parsed.task.exactTime ? String(parsed.task.exactTime).trim() : undefined;
           const prio = parsed.task.priority === 'high' ? 'high' : 'normal';
-          addTaskRecord(String(parsed.task.text).trim(), prio, mins);
+          addTaskRecord(String(parsed.task.text).trim(), prio, mins, exactTime);
         }
 
         if (parsed.client && String(parsed.client.name || '').trim()) {
@@ -455,7 +504,10 @@ export default function App() {
             const idx = prev.findIndex((x) => x.name.toLowerCase() === cName.toLowerCase());
             if (idx >= 0) {
               const updated = [...prev];
-              const nextSessions = !Number.isNaN(delta) && delta !== 0 ? Math.max(0, updated[idx].sessionsLeft + delta) : updated[idx].sessionsLeft;
+              const nextSessions =
+                !Number.isNaN(delta) && delta !== 0
+                  ? Math.max(0, updated[idx].sessionsLeft + delta)
+                  : updated[idx].sessionsLeft;
               updated[idx] = {
                 ...updated[idx],
                 sessionsLeft: nextSessions,
@@ -476,11 +528,11 @@ export default function App() {
           });
         }
 
-        reply(String(parsed.reply || 'Готово, записал.'));
+        reply(String(parsed.reply || 'Записал в приложение.'));
       } else {
         reply(rawReply.trim() || 'Ответ получен.');
       }
-    } catch (err: any) {
+    } catch {
       runOfflineFallback(userText);
     } finally {
       setAiThinking(false);
@@ -492,13 +544,13 @@ export default function App() {
     if (!text || aiThinking) return;
 
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    setMessages((prev) => [...prev, { id: String(Date.now()), sender: 'user', text, time: nowTime }]);
+    const nextMessages: ChatMsg[] = [...messages, { id: String(Date.now()), sender: 'user', text, time: nowTime }];
+    setMessages(nextMessages);
     setInput('');
 
-    askGeminiAssistant(text);
+    askGeminiAssistant(text, nextMessages);
   };
 
-  // Нативный голосовой ввод через @capacitor-community/speech-recognition
   const toggleVoice = async () => {
     try {
       if (listening) {
@@ -517,7 +569,7 @@ export default function App() {
       if (perms.speechRecognition !== 'granted') {
         const req = await SpeechRecognition.requestPermissions();
         if (req.speechRecognition !== 'granted') {
-          reply('Нет разрешения на микрофон/распознавание речи. Разреши его в настройках приложения.');
+          reply('Нет разрешения на микрофон/распознавание речи.');
           return;
         }
       }
@@ -539,7 +591,7 @@ export default function App() {
       }
     } catch {
       setListening(false);
-      reply('Не удалось распознать речь. Попробуй ещё раз или продиктуй через микрофон клавиатуры.');
+      reply('Не удалось распознать речь. Попробуй ещё раз.');
     }
   };
 
@@ -581,7 +633,10 @@ export default function App() {
   }, [categorizedFiltered]);
 
   const exportBackup = () => {
-    const blob = new Blob([JSON.stringify({ messages, txs, tasks, clients }, null, 2)], { type: 'application/json' });
+    const blob = new Blob(
+      [JSON.stringify({ messages, txs, tasks, clients, incomeCategories, expenseCategories }, null, 2)],
+      { type: 'application/json' }
+    );
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -600,6 +655,8 @@ export default function App() {
         if (Array.isArray(parsed.tasks)) setTasks(parsed.tasks);
         if (Array.isArray(parsed.clients)) setClients(parsed.clients);
         if (Array.isArray(parsed.messages)) setMessages(parsed.messages);
+        if (Array.isArray(parsed.incomeCategories)) setIncomeCategories(parsed.incomeCategories);
+        if (Array.isArray(parsed.expenseCategories)) setExpenseCategories(parsed.expenseCategories);
         reply('База успешно восстановлена из JSON.');
       } catch {
         reply('Не удалось прочитать файл бэкапа.');
@@ -628,7 +685,6 @@ export default function App() {
 
   return (
     <div className="flex flex-col h-screen max-w-md mx-auto bg-zinc-950 text-zinc-100">
-      {/* Шапка */}
       <header className="px-4 py-3 border-b border-zinc-800 flex items-center justify-between bg-zinc-900">
         <div>
           <h1 className="font-bold text-amber-400 text-lg tracking-wide">COACH ASSISTANT</h1>
@@ -654,7 +710,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* Модалка настройки Gemini API */}
       {showAiModal && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-zinc-900 border border-zinc-700 rounded-2xl p-4 space-y-3">
@@ -694,7 +749,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Контент */}
       <main className="flex-1 overflow-y-auto p-4 space-y-4">
         {tab === 'chat' && (
           <div className="space-y-3">
@@ -786,7 +840,7 @@ export default function App() {
               )}
 
               {uncategorizedTxs.map((item) => {
-                const cats = item.type === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+                const cats = item.type === 'income' ? incomeCategories : expenseCategories;
                 return (
                   <div key={item.id} className="bg-zinc-950 border border-zinc-800 rounded-lg p-2.5 space-y-2">
                     <div className="flex justify-between items-start gap-2">
@@ -1131,7 +1185,7 @@ export default function App() {
                   <div>
                     <div className={`text-sm ${t.done ? 'line-through text-zinc-500' : ''}`}>{t.text}</div>
                     <div className="flex gap-2 mt-0.5">
-                      {t.remindAt && <span className="text-[10px] text-amber-400">Пуш: {t.remindAt}</span>}
+                      {t.remindAt && <span className="text-[10px] text-amber-400">Время: {t.remindAt}</span>}
                       {t.priority === 'high' && !t.done && (
                         <span className="text-[10px] text-rose-400 font-semibold">ВАЖНО</span>
                       )}
@@ -1153,7 +1207,6 @@ export default function App() {
         )}
       </main>
 
-      {/* Поле ввода с голосовым микрофоном */}
       {tab === 'chat' && (
         <form
           onSubmit={(e) => {
@@ -1188,7 +1241,6 @@ export default function App() {
         </form>
       )}
 
-      {/* Нижняя навигация */}
       <nav className="grid grid-cols-4 bg-zinc-900 border-t border-zinc-800 py-2 text-xs">
         <button
           onClick={() => setTab('chat')}

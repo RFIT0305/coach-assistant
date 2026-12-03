@@ -3,143 +3,166 @@ import os
 PKG_PATH = "android/app/src/main/java/kz/nomadfit/assistant"
 os.makedirs(PKG_PATH, exist_ok=True)
 
-listener_kt = """package kz.nomadfit.assistant
+listener_java = """package kz.nomadfit.assistant;
 
-import android.app.Notification
-import android.content.Context
-import android.service.notification.NotificationListenerService
-import android.service.notification.StatusBarNotification
-import org.json.JSONArray
-import org.json.JSONObject
-import java.util.regex.Pattern
+import android.app.Notification;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.service.notification.NotificationListenerService;
+import android.service.notification.StatusBarNotification;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
-class KaspiNotificationListener : NotificationListenerService() {
+public class KaspiNotificationListener extends NotificationListenerService {
 
-    override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        if (sbn == null) return
-        val pkg = sbn.packageName ?: return
-        val extras = sbn.notification?.extras ?: return
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
-        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString() ?: text
-        val full = "$title $bigText".trim()
-        if (full.isEmpty()) return
+    @Override
+    public void onNotificationPosted(StatusBarNotification sbn) {
+        if (sbn == null || sbn.getNotification() == null) return;
+        String pkg = sbn.getPackageName() != null ? sbn.getPackageName() : "";
+        Notification notif = sbn.getNotification();
+        if (notif.extras == null) return;
 
-        val lowerPkg = pkg.lowercase()
-        val lowerFull = full.lowercase()
+        CharSequence cTitle = notif.extras.getCharSequence(Notification.EXTRA_TITLE);
+        CharSequence cText = notif.extras.getCharSequence(Notification.EXTRA_TEXT);
+        CharSequence cBig = notif.extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
 
-        val isKaspi = lowerPkg.contains("kaspi") || lowerFull.contains("kaspi") || lowerFull.contains("₸")
-        if (!isKaspi) return
+        String title = cTitle != null ? cTitle.toString() : "";
+        String text = cText != null ? cText.toString() : "";
+        String bigText = cBig != null ? cBig.toString() : text;
+        String full = (title + " " + bigText).trim();
+        if (full.isEmpty()) return;
 
-        val isExpense = lowerFull.contains("покупк") || lowerFull.contains("оплат") ||
-            lowerFull.contains("списан") || lowerFull.contains("перевод клиенту") ||
-            lowerFull.contains("снятие") || lowerFull.contains("платеж") || lowerFull.contains("платёж")
-        val isIncome = lowerFull.contains("пополнен") || lowerFull.contains("перевод от") ||
-            lowerFull.contains("зачислен") || lowerFull.contains("возврат") || lowerFull.contains("поступ")
+        String lowerPkg = pkg.toLowerCase();
+        String lowerFull = full.toLowerCase();
 
-        if (!isExpense && !isIncome) return
+        boolean isKaspi = lowerPkg.contains("kaspi") || lowerFull.contains("kaspi") || lowerFull.contains("₸");
+        if (!isKaspi) return;
 
-        val matcher = Pattern.compile("(\\d[\\d\\s\\u00A0]{0,10}(?:[.,]\\d{1,2})?)\\s*(?:₸|тг|kzt)?", Pattern.CASE_INSENSITIVE).matcher(full)
-        var amount = 0
+        boolean isExpense = lowerFull.contains("покупк") || lowerFull.contains("оплат")
+                || lowerFull.contains("списан") || lowerFull.contains("перевод клиенту")
+                || lowerFull.contains("снятие") || lowerFull.contains("платеж") || lowerFull.contains("платёж");
+        boolean isIncome = lowerFull.contains("пополнен") || lowerFull.contains("перевод от")
+                || lowerFull.contains("зачислен") || lowerFull.contains("возврат") || lowerFull.contains("поступ");
+
+        if (!isExpense && !isIncome) return;
+
+        Pattern pattern = Pattern.compile("(\\d[\\d\\s\\u00A0]{0,10}(?:[.,]\\d{1,2})?)\\s*(?:₸|тг|kzt)?", Pattern.CASE_INSENSITIVE);
+        Matcher matcher = pattern.matcher(full);
+        int amount = 0;
         while (matcher.find()) {
-            val rawNum = matcher.group(1)?.replace("[\\s\\u00A0]".toRegex(), "")?.replace(",", ".") ?: ""
-            val parsed = rawNum.toDoubleOrNull()?.toInt() ?: 0
-            if (parsed >= 50) {
-                amount = parsed
-                break
+            String rawNum = matcher.group(1);
+            if (rawNum == null) continue;
+            rawNum = rawNum.replaceAll("[\\s\\u00A0]", "").replace(",", ".");
+            try {
+                int parsed = (int) Math.round(Double.parseDouble(rawNum));
+                if (parsed >= 50) {
+                    amount = parsed;
+                    break;
+                }
+            } catch (Exception ignored) {
             }
         }
-        if (amount <= 0) return
+        if (amount <= 0) return;
 
-        val prefs = getSharedPreferences("kaspi_bridge_prefs", Context.MODE_PRIVATE)
-        val existingRaw = prefs.getString("pending_events", "[]") ?: "[]"
-        val arr = try { JSONArray(existingRaw) } catch (e: Exception) { JSONArray() }
+        SharedPreferences prefs = getSharedPreferences("kaspi_bridge_prefs", Context.MODE_PRIVATE);
+        String existingRaw = prefs.getString("pending_events", "[]");
+        JSONArray arr;
+        try {
+            arr = new JSONArray(existingRaw);
+        } catch (Exception e) {
+            arr = new JSONArray();
+        }
 
-        val now = System.currentTimeMillis()
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            if (item.optInt("amount") == amount && Math.abs(now - item.optLong("ts")) < 15000L) {
-                return
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject item = arr.optJSONObject(i);
+            if (item != null && item.optInt("amount") == amount && Math.abs(now - item.optLong("ts")) < 15000L) {
+                return;
             }
         }
 
-        val obj = JSONObject()
-        obj.put("id", now.toString())
-        obj.put("type", if (isIncome && !isExpense) "income" else "expense")
-        obj.put("amount", amount)
-        obj.put("note", full.take(120))
-        obj.put("ts", now)
-        arr.put(obj)
-
-        prefs.edit().putString("pending_events", arr.toString()).apply()
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("id", String.valueOf(now));
+            obj.put("type", (isIncome && !isExpense) ? "income" : "expense");
+            obj.put("amount", amount);
+            obj.put("note", full.length() > 120 ? full.substring(0, 120) : full);
+            obj.put("ts", now);
+            arr.put(obj);
+            prefs.edit().putString("pending_events", arr.toString()).apply();
+        } catch (Exception ignored) {
+        }
     }
 }
 """
 
-with open(os.path.join(PKG_PATH, "KaspiNotificationListener.kt"), "w", encoding="utf-8") as f:
-    f.write(listener_kt)
+with open(os.path.join(PKG_PATH, "KaspiNotificationListener.java"), "w", encoding="utf-8") as f:
+    f.write(listener_java)
 
-plugin_kt = """package kz.nomadfit.assistant
+plugin_java = """package kz.nomadfit.assistant;
 
-import android.content.ComponentName
-import android.content.Context
-import android.content.Intent
-import android.provider.Settings
-import android.text.TextUtils
-import com.getcapacitor.JSObject
-import com.getcapacitor.Plugin
-import com.getcapacitor.PluginCall
-import com.getcapacitor.PluginMethod
-import com.getcapacitor.annotation.CapacitorPlugin
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.provider.Settings;
+import android.text.TextUtils;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
 
 @CapacitorPlugin(name = "KaspiBridge")
-class KaspiBridgePlugin : Plugin() {
+public class KaspiBridgePlugin extends Plugin {
 
     @PluginMethod
-    fun popPending(call: PluginCall) {
-        val ctx = getContext()
-        val prefs = ctx.getSharedPreferences("kaspi_bridge_prefs", Context.MODE_PRIVATE)
-        val raw = prefs.getString("pending_events", "[]") ?: "[]"
-        prefs.edit().putString("pending_events", "[]").apply()
-        val ret = JSObject()
-        ret.put("events", raw)
-        call.resolve(ret)
+    public void popPending(PluginCall call) {
+        Context ctx = getContext();
+        SharedPreferences prefs = ctx.getSharedPreferences("kaspi_bridge_prefs", Context.MODE_PRIVATE);
+        String raw = prefs.getString("pending_events", "[]");
+        prefs.edit().putString("pending_events", "[]").apply();
+        JSObject ret = new JSObject();
+        ret.put("events", raw != null ? raw : "[]");
+        call.resolve(ret);
     }
 
     @PluginMethod
-    fun isPermissionGranted(call: PluginCall) {
-        val ctx = getContext()
-        val pkgName = ctx.packageName
-        val flat = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners")
-        var enabled = false
+    public void isPermissionGranted(PluginCall call) {
+        Context ctx = getContext();
+        String pkgName = ctx.getPackageName();
+        String flat = Settings.Secure.getString(ctx.getContentResolver(), "enabled_notification_listeners");
+        boolean enabled = false;
         if (!TextUtils.isEmpty(flat)) {
-            val names = flat.split(":")
-            for (name in names) {
-                val cn = ComponentName.unflattenFromString(name)
-                if (cn != null && TextUtils.equals(pkgName, cn.packageName)) {
-                    enabled = true
-                    break
+            String[] names = flat.split(":");
+            for (String name : names) {
+                ComponentName cn = ComponentName.unflattenFromString(name);
+                if (cn != null && TextUtils.equals(pkgName, cn.getPackageName())) {
+                    enabled = true;
+                    break;
                 }
             }
         }
-        val ret = JSObject()
-        ret.put("granted", enabled)
-        call.resolve(ret)
+        JSObject ret = new JSObject();
+        ret.put("granted", enabled);
+        call.resolve(ret);
     }
 
     @PluginMethod
-    fun openNotificationSettings(call: PluginCall) {
-        val ctx = getContext()
-        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        ctx.startActivity(intent)
-        call.resolve()
+    public void openNotificationSettings(PluginCall call) {
+        Context ctx = getContext();
+        Intent intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ctx.startActivity(intent);
+        call.resolve();
     }
 }
 """
 
-with open(os.path.join(PKG_PATH, "KaspiBridgePlugin.kt"), "w", encoding="utf-8") as f:
-    f.write(plugin_kt)
+with open(os.path.join(PKG_PATH, "KaspiBridgePlugin.java"), "w", encoding="utf-8") as f:
+    f.write(plugin_java)
 
 main_act_path = os.path.join(PKG_PATH, "MainActivity.java")
 main_java = """package kz.nomadfit.assistant;
@@ -191,4 +214,4 @@ if os.path.exists(manifest_path):
     with open(manifest_path, "w", encoding="utf-8") as f:
         f.write(manifest)
 
-print("Native Kaspi bridge configured successfully.")
+print("Native Kaspi Java bridge configured successfully.")

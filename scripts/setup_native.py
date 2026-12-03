@@ -37,7 +37,7 @@ public class KaspiNotificationListener extends NotificationListenerService {
         String lowerPkg = pkg.toLowerCase();
         String lowerFull = full.toLowerCase();
 
-        boolean isKaspi = lowerPkg.contains("kaspi") || lowerFull.contains("kaspi") || lowerFull.contains("₸");
+        boolean isKaspi = lowerPkg.contains("kaspi") || lowerFull.contains("kaspi") || lowerFull.contains("\\u20B8");
         if (!isKaspi) return;
 
         boolean isExpense = lowerFull.contains("покупк") || lowerFull.contains("оплат")
@@ -48,13 +48,14 @@ public class KaspiNotificationListener extends NotificationListenerService {
 
         if (!isExpense && !isIncome) return;
 
-        Pattern pattern = Pattern.compile("(\\d[\\d\\s\\u00A0]{0,10}(?:[.,]\\d{1,2})?)\\s*(?:₸|тг|kzt)?", Pattern.CASE_INSENSITIVE);
+        String spaceClass = "[\\\\s" + (char) 160 + "]";
+        Pattern pattern = Pattern.compile("(\\\\d" + spaceClass + "{0,10}(?:[.,]\\\\d{1,2})?)\\\\s*(?:\\u20B8|тг|kzt)?", Pattern.CASE_INSENSITIVE);
         Matcher matcher = pattern.matcher(full);
         int amount = 0;
         while (matcher.find()) {
             String rawNum = matcher.group(1);
             if (rawNum == null) continue;
-            rawNum = rawNum.replaceAll("[\\s\\u00A0]", "").replace(",", ".");
+            rawNum = rawNum.replaceAll(spaceClass, "").replace(",", ".");
             try {
                 int parsed = (int) Math.round(Double.parseDouble(rawNum));
                 if (parsed >= 50) {
@@ -130,7 +131,7 @@ public class KaspiBridgePlugin extends Plugin {
     }
 
     @PluginMethod
-    public void isPermissionGranted(PluginCall call) {
+    public void isPermissionGranted(call: PluginCall) {
         Context ctx = getContext();
         String pkgName = ctx.getPackageName();
         String flat = Settings.Secure.getString(ctx.getContentResolver(), "enabled_notification_listeners");
@@ -151,7 +152,7 @@ public class KaspiBridgePlugin extends Plugin {
     }
 
     @PluginMethod
-    public void openNotificationSettings(PluginCall call) {
+    public void openNotificationSettings(call: PluginCall) {
         Context ctx = getContext();
         Intent intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

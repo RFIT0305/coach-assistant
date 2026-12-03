@@ -37,7 +37,7 @@ public class KaspiNotificationListener extends NotificationListenerService {
         String lowerPkg = pkg.toLowerCase();
         String lowerFull = full.toLowerCase();
 
-        boolean isKaspi = lowerPkg.contains("kaspi") || lowerFull.contains("kaspi") || full.contains("\\u20B8");
+        boolean isKaspi = lowerPkg.contains("kaspi") || lowerFull.contains("kaspi") || lowerFull.contains("тг") || lowerFull.contains("kzt");
         if (!isKaspi) return;
 
         boolean isExpense = lowerFull.contains("покупк") || lowerFull.contains("оплат")
@@ -48,14 +48,12 @@ public class KaspiNotificationListener extends NotificationListenerService {
 
         if (!isExpense && !isIncome) return;
 
-        String spaceClass = "[\\\\s" + (char) 160 + "]";
-        Pattern pattern = Pattern.compile("(\\d" + spaceClass + "{0,10}(?:[.,]\\\\d{1,2})?)\\s*(?:\\u20B8|тг|kzt)?", Pattern.CASE_INSENSITIVE);
-        Matcher matcher = pattern.matcher(full);
+        String cleaned = full.replace('\\u00A0', ' ');
+        Pattern pattern = Pattern.compile("[0-9][0-9 ]{0,10}(?:[.,][0-9]{1,2})?");
+        Matcher matcher = pattern.matcher(cleaned);
         int amount = 0;
         while (matcher.find()) {
-            String rawNum = matcher.group(1);
-            if (rawNum == null) continue;
-            rawNum = rawNum.replaceAll(spaceClass, "").replace(",", ".");
+            String rawNum = matcher.group().replace(" ", "").replace(",", ".").trim();
             try {
                 int parsed = (int) Math.round(Double.parseDouble(rawNum));
                 if (parsed >= 50) {
